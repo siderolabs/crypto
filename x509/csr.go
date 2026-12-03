@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -54,6 +55,13 @@ func NewCertificateSigningRequest(key any, setters ...Option) (*CertificateSigni
 		}
 	case ed25519.PrivateKey:
 		template.SignatureAlgorithm = x509.PureEd25519
+	case *mldsa.PrivateKey:
+		algo, err := mldsaSignatureAlgorithm(k.PublicKey().Parameters())
+		if err != nil {
+			return nil, err
+		}
+
+		template.SignatureAlgorithm = algo
 	}
 
 	csrBytes, err := x509.CreateCertificateRequest(rand.Reader, template, key)
@@ -96,8 +104,10 @@ func NewEd25519CSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *P
 
 // NewRSACSRAndIdentity generates and PEM encoded certificate and key, along with a
 // CSR for the generated key.
+//
+// The RSA key size is selected by the Bits option.
 func NewRSACSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
-	key, err := NewRSAKey()
+	key, err := NewRSAKey(setters...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -134,15 +144,49 @@ func NewECDSACSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *PEM
 	return csr, identity, nil
 }
 
+// NewMLDSACSRAndIdentity generates and PEM encoded certificate and key, along with a
+// CSR for the generated key.
+//
+// The ML-DSA parameter set is selected by the SignatureAlgorithm option, see NewMLDSAKey.
+func NewMLDSACSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
+	key, err := NewMLDSAKey(setters...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return newMLDSACSRAndIdentity(key, setters...)
+}
+
+func newMLDSACSRAndIdentity(key *MLDSAKey, setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
+	identity := &PEMEncodedCertificateAndKey{
+		Key: key.PrivateKeyPEM,
+	}
+
+	csr, err := NewCertificateSigningRequest(key.PrivateKey, setters...)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return csr, identity, nil
+}
+
 // NewCSRAndIdentityFromCA generates a key matching the given CA certificate, and a CSR for the key.
 func NewCSRAndIdentityFromCA(caCrt *x509.Certificate, setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
-	switch caCrt.PublicKey.(type) {
+	switch pub := caCrt.PublicKey.(type) {
 	case *rsa.PublicKey:
 		return NewRSACSRAndIdentity(setters...)
 	case *ecdsa.PublicKey:
 		return NewECDSACSRAndIdentity(setters...)
 	case ed25519.PublicKey:
 		return NewEd25519CSRAndIdentity(setters...)
+	case *mldsa.PublicKey:
+		// use the same ML-DSA parameter set as the CA
+		key, err := newMLDSAKey(pub.Parameters())
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return newMLDSACSRAndIdentity(key, setters...)
 	default:
 		return nil, nil, fmt.Errorf("unsupported CA certificate public key type: %T", caCrt.PublicKey)
 	}

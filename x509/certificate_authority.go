@@ -5,6 +5,7 @@
 package x509
 
 import (
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -62,6 +63,8 @@ func NewSelfSignedCertificateAuthority(setters ...Option) (*CertificateAuthority
 		return Ed25519CertificateAuthority(crt)
 	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
 		return ECDSACertificateAuthority(crt)
+	case x509.MLDSA44, x509.MLDSA65, x509.MLDSA87:
+		return MLDSACertificateAuthority(crt, opts)
 	default:
 		return nil, fmt.Errorf("unsupported signature algorithm")
 	}
@@ -168,6 +171,55 @@ func Ed25519CertificateAuthority(template *x509.Certificate) (*CertificateAuthor
 	crt, err := x509.ParseCertificate(crtDER)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse Ed25519 CA certificate: %w", err)
+	}
+
+	crtPEM := pem.EncodeToMemory(&pem.Block{
+		Type:  PEMTypeCertificate,
+		Bytes: crtDER,
+	})
+
+	ca := &CertificateAuthority{
+		Crt:    crt,
+		CrtPEM: crtPEM,
+		Key:    key.PrivateKey,
+		KeyPEM: key.PrivateKeyPEM,
+	}
+
+	return ca, nil
+}
+
+// MLDSACertificateAuthority creates an ML-DSA CA.
+//
+// The ML-DSA parameter set is selected by the signature algorithm of the template,
+// falling back to the SignatureAlgorithm option (opts might be nil), and to ML-DSA-44.
+// The template signature algorithm should be either left unset, or set to one of the ML-DSA algorithms.
+func MLDSACertificateAuthority(template *x509.Certificate, opts *Options) (*CertificateAuthority, error) {
+	params, ok := mldsaParametersFromSignatureAlgorithm(template.SignatureAlgorithm)
+	if !ok && template.SignatureAlgorithm != x509.UnknownSignatureAlgorithm {
+		return nil, fmt.Errorf("unsupported signature algorithm for ML-DSA CA: %s", template.SignatureAlgorithm)
+	}
+
+	if !ok && opts != nil {
+		params, ok = mldsaParametersFromSignatureAlgorithm(opts.SignatureAlgorithm)
+	}
+
+	if !ok {
+		params = mldsa.MLDSA44()
+	}
+
+	key, err := newMLDSAKey(params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create new ML-DSA key: %w", err)
+	}
+
+	crtDER, err := x509.CreateCertificate(rand.Reader, template, template, key.PublicKey, key.PrivateKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create ML-DSA CA certificate: %w", err)
+	}
+
+	crt, err := x509.ParseCertificate(crtDER)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ML-DSA CA certificate: %w", err)
 	}
 
 	crtPEM := pem.EncodeToMemory(&pem.Block{

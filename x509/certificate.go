@@ -41,8 +41,9 @@ func NewCertificateFromCSR(ca *x509.Certificate, key any, csr *x509.CertificateR
 	}
 
 	template := &x509.Certificate{
-		Signature:          csr.Signature,
-		SignatureAlgorithm: csr.SignatureAlgorithm,
+		// the signature algorithm is determined by the CA key, and never by the CSR,
+		// as the CSR might be signed with a key of a different type
+		SignatureAlgorithm: signatureAlgorithmForCA(ca),
 
 		PublicKeyAlgorithm: csr.PublicKeyAlgorithm,
 		PublicKey:          csr.PublicKey,
@@ -89,6 +90,18 @@ func NewCertificateFromCSR(ca *x509.Certificate, key any, csr *x509.CertificateR
 	}
 
 	return crt, nil
+}
+
+// signatureAlgorithmForCA returns the signature algorithm to be used when signing certificates with the CA.
+func signatureAlgorithmForCA(ca *x509.Certificate) x509.SignatureAlgorithm {
+	if ca.PublicKeyAlgorithm == x509.RSA {
+		// Go defaults to SHA256-RSA
+		return x509.SHA512WithRSA
+	}
+
+	// Go picks the algorithm matching the key: Ed25519, ECDSA (hash is based on the curve),
+	// ML-DSA (based on the parameter set)
+	return x509.UnknownSignatureAlgorithm
 }
 
 // NewCertificateFromCSRBytes creates a signed certificate using the provided

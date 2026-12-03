@@ -7,6 +7,7 @@ package x509
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -71,9 +72,9 @@ func NewCertificateAndKey(crt *x509.Certificate, key any, setters ...Option) (*P
 		err      error
 	)
 
-	switch key.(type) {
+	switch key := key.(type) {
 	case *rsa.PrivateKey:
-		k, err = NewRSAKey()
+		k, err = NewRSAKey(setters...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create new RSA key: %w", err)
 		}
@@ -83,7 +84,7 @@ func NewCertificateAndKey(crt *x509.Certificate, key any, setters ...Option) (*P
 	case *ecdsa.PrivateKey:
 		k, err = NewECDSAKey()
 		if err != nil {
-			return nil, fmt.Errorf("failed to create new RSA key: %w", err)
+			return nil, fmt.Errorf("failed to create new ECDSA key: %w", err)
 		}
 
 		priv = k.(*ECDSAKey).keyEC      //nolint:forcetypeassert,errcheck
@@ -96,6 +97,17 @@ func NewCertificateAndKey(crt *x509.Certificate, key any, setters ...Option) (*P
 
 		priv = k.(*Ed25519Key).PrivateKey        //nolint:forcetypeassert,errcheck
 		pemBytes = k.(*Ed25519Key).PrivateKeyPEM //nolint:forcetypeassert,errcheck
+	case *mldsa.PrivateKey:
+		// use the same ML-DSA parameter set as the CA
+		k, err = newMLDSAKey(key.PublicKey().Parameters())
+		if err != nil {
+			return nil, fmt.Errorf("failed to create new ML-DSA key: %w", err)
+		}
+
+		priv = k.(*MLDSAKey).PrivateKey        //nolint:forcetypeassert,errcheck
+		pemBytes = k.(*MLDSAKey).PrivateKeyPEM //nolint:forcetypeassert,errcheck
+	default:
+		return nil, fmt.Errorf("unsupported key type: %T", key)
 	}
 
 	csr, err := NewCertificateSigningRequest(priv, setters...)
@@ -197,7 +209,7 @@ func (p *PEMEncodedCertificateAndKey) GetCert() (*x509.Certificate, error) {
 	return cert, nil
 }
 
-// GetKey parses either RSA or Ed25519 PEM-encoded key.
+// GetKey parses RSA, ECDSA, Ed25519 or ML-DSA (PKCS #8) PEM-encoded key.
 func (p *PEMEncodedCertificateAndKey) GetKey() (any, error) {
 	block, _ := pem.Decode(p.Key)
 	if block == nil {
@@ -252,6 +264,26 @@ func (p *PEMEncodedCertificateAndKey) GetEd25519Key() (ed25519.PrivateKey, error
 	}
 
 	return ed25519Key, nil
+}
+
+// GetMLDSAKey parses PEM-encoded ML-DSA key.
+func (p *PEMEncodedCertificateAndKey) GetMLDSAKey() (*mldsa.PrivateKey, error) {
+	block, _ := pem.Decode(p.Key)
+	if block == nil {
+		return nil, fmt.Errorf("failed to parse PEM block")
+	}
+
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ML-DSA key: %w", err)
+	}
+
+	mldsaKey, ok := key.(*mldsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("failed parsing ML-DSA key, got wrong key type")
+	}
+
+	return mldsaKey, nil
 }
 
 // GetECDSAKey parses PEM-encoded ECDSA key.

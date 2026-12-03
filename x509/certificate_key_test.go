@@ -107,6 +107,21 @@ func TestNewCertificateAndKey(t *testing.T) {
 	}
 }
 
+func TestNewCertificateAndKeyRSABits(t *testing.T) {
+	t.Parallel()
+
+	ca, err := x509.NewSelfSignedCertificateAuthority(x509.RSA(true), x509.Bits(2048))
+	require.NoError(t, err)
+
+	pair, err := x509.NewCertificateAndKey(ca.Crt, ca.Key, x509.Bits(3072))
+	require.NoError(t, err)
+
+	key, err := pair.GetRSAKey()
+	require.NoError(t, err)
+
+	assert.Equal(t, 3072, key.N.BitLen())
+}
+
 func TestCertificateKeyPEMOpenSSLInterop(t *testing.T) {
 	t.Parallel()
 
@@ -180,4 +195,14 @@ func TestCertificateKeyPEMOpenSSLInterop(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestNewCertificateAndKeyUnsupportedKey(t *testing.T) {
+	t.Parallel()
+
+	ca, err := x509.NewSelfSignedCertificateAuthority()
+	require.NoError(t, err)
+
+	_, err = x509.NewCertificateAndKey(ca.Crt, struct{}{})
+	require.ErrorContains(t, err, "unsupported key type: struct {}")
 }

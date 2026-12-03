@@ -68,6 +68,18 @@ func TestClientServer(t *testing.T) {
 				x509.ECDSA(true),
 			},
 		},
+		{
+			name: "ML-DSA-44",
+			opts: []x509.Option{
+				x509.MLDSA(true),
+			},
+		},
+		{
+			name: "ML-DSA-87",
+			opts: []x509.Option{
+				x509.SignatureAlgorithm(stdx509.MLDSA87),
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

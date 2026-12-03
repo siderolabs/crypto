@@ -150,6 +150,19 @@ func ECDSASHA512(o bool) Option {
 	}
 }
 
+// MLDSA sets a flag for indicating that the requested operation should be
+// performed under the context of post-quantum ML-DSA-44 (FIPS 204) instead of the default Ed25519.
+//
+// Other ML-DSA parameter sets can be selected with SignatureAlgorithm(x509.MLDSA65)
+// or SignatureAlgorithm(x509.MLDSA87).
+func MLDSA(o bool) Option {
+	return func(opts *Options) {
+		if o {
+			opts.SignatureAlgorithm = x509.MLDSA44
+		}
+	}
+}
+
 // NotAfter sets the validity bound describing when a certificate expires.
 func NotAfter(o time.Time) Option {
 	return func(opts *Options) {

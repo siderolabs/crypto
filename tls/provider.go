@@ -52,6 +52,9 @@ type certificateProvider struct {
 
 // NewRenewingCertificateProvider returns a new CertificateProvider
 // which manages and updates its certificates using Generator.
+//
+// The key type is selected by the SignatureAlgorithm option in the csrOptions
+// (e.g. x509.MLDSA(true) for post-quantum ML-DSA), defaulting to Ed25519.
 func NewRenewingCertificateProvider(generator Generator, csrOptions ...talosx509.Option) (CertificateProvider, error) { //nolint:ireturn
 	provider := &certificateProvider{
 		generator:  generator,
@@ -71,7 +74,7 @@ func NewRenewingCertificateProvider(generator Generator, csrOptions ...talosx509
 }
 
 func (p *certificateProvider) update() ([]byte, *tls.Certificate, error) {
-	csr, identity, err := talosx509.NewEd25519CSRAndIdentity(p.csrOptions...)
+	csr, identity, err := p.newCSRAndIdentity()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -89,6 +92,20 @@ func (p *certificateProvider) update() ([]byte, *tls.Certificate, error) {
 	}
 
 	return ca, &cert, nil
+}
+
+// newCSRAndIdentity generates a new key and a CSR, with the key type selected by the SignatureAlgorithm option.
+func (p *certificateProvider) newCSRAndIdentity() (*talosx509.CertificateSigningRequest, *talosx509.PEMEncodedCertificateAndKey, error) {
+	switch talosx509.NewDefaultOptions(p.csrOptions...).SignatureAlgorithm { //nolint:exhaustive
+	case x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA:
+		return talosx509.NewRSACSRAndIdentity(p.csrOptions...)
+	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		return talosx509.NewECDSACSRAndIdentity(p.csrOptions...)
+	case x509.MLDSA44, x509.MLDSA65, x509.MLDSA87:
+		return talosx509.NewMLDSACSRAndIdentity(p.csrOptions...)
+	default:
+		return talosx509.NewEd25519CSRAndIdentity(p.csrOptions...)
+	}
 }
 
 func (p *certificateProvider) GetCA() ([]byte, error) {

@@ -6,7 +6,6 @@ package x509
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 )
 
@@ -22,31 +21,12 @@ type KeyPair struct {
 // key. The certifcate and private key are then used to create a
 // tls.X509KeyPair.
 func NewKeyPair(ca *CertificateAuthority, setters ...Option) (*KeyPair, error) {
-	var (
-		csr      *CertificateSigningRequest
-		identity *PEMEncodedCertificateAndKey
-		err      error
-	)
-
-	switch ca.Crt.SignatureAlgorithm { //nolint:exhaustive
-	case x509.SHA512WithRSA, x509.SHA256WithRSA, x509.SHA384WithRSA:
-		csr, identity, err = NewRSACSRAndIdentity(setters...)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create RSA CSR and identity: %w", err)
-		}
-	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
-		// no matter what is the ECDSA algorithm for the CA, certificate generated will be ECDSA-P256-SHA256
-		csr, identity, err = NewECDSACSRAndIdentity(setters...)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create ECDSA CSR and identity: %w", err)
-		}
-	case x509.PureEd25519:
-		csr, identity, err = NewEd25519CSRAndIdentity(setters...)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create Ed25519 CSR and identity: %w", err)
-		}
-	default:
-		return nil, fmt.Errorf("unsupported signature algorithm: %s", ca.Crt.SignatureAlgorithm)
+	// the key type (and the ML-DSA parameter set) of the certificate matches the key of the CA
+	//
+	// note: for the ECDSA CA, certificate generated will always be ECDSA-P256-SHA256
+	csr, identity, err := NewCSRAndIdentityFromCA(ca.Crt, setters...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create CSR and identity: %w", err)
 	}
 
 	crt, err := NewCertificateFromCSRBytes(ca.CrtPEM, ca.KeyPEM, csr.X509CertificateRequestPEM, setters...)

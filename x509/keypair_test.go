@@ -5,6 +5,7 @@
 package x509_test
 
 import (
+	"crypto/mldsa"
 	stdx509 "crypto/x509"
 	"testing"
 	"time"
@@ -29,6 +30,11 @@ func TestNewKeyPair(t *testing.T) {
 	}
 
 	ecdsaCA, err := x509.NewSelfSignedCertificateAuthority(x509.ECDSA(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mldsaCA, err := x509.NewSelfSignedCertificateAuthority(x509.MLDSA(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +67,13 @@ func TestNewKeyPair(t *testing.T) {
 			name: "valid ECDSA",
 			args: args{
 				ca: ecdsaCA,
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid ML-DSA",
+			args: args{
+				ca: mldsaCA,
 			},
 			wantErr: false,
 		},
@@ -113,6 +126,21 @@ func TestNewKeyPairViaPEM(t *testing.T) {
 			opt:             x509.ECDSASHA512(true),
 			expectedSigAlgo: stdx509.ECDSAWithSHA512,
 		},
+		{
+			name:            "valid ML-DSA-44",
+			opt:             x509.MLDSA(true),
+			expectedSigAlgo: stdx509.MLDSA44,
+		},
+		{
+			name:            "valid ML-DSA-65",
+			opt:             x509.SignatureAlgorithm(stdx509.MLDSA65),
+			expectedSigAlgo: stdx509.MLDSA65,
+		},
+		{
+			name:            "valid ML-DSA-87",
+			opt:             x509.SignatureAlgorithm(stdx509.MLDSA87),
+			expectedSigAlgo: stdx509.MLDSA87,
+		},
 	}
 
 	for _, tt := range tests {
@@ -139,8 +167,107 @@ func TestNewKeyPairViaPEM(t *testing.T) {
 			ca, err = x509.NewCertificateAuthorityFromCertificateAndKey(pemEncoded)
 			require.NoError(t, err)
 
-			_, err = x509.NewKeyPair(ca)
+			keyPair, err := x509.NewKeyPair(ca)
 			require.NoError(t, err)
+
+			crt, err := (&x509.PEMEncodedCertificate{Crt: keyPair.CrtPEM}).GetCert()
+			require.NoError(t, err)
+
+			require.NoError(t, crt.CheckSignatureFrom(ca.Crt))
+
+			if ca.Crt.PublicKeyAlgorithm == stdx509.MLDSA {
+				// ML-DSA certificate uses the same parameter set as the CA
+				assert.Equal(t, tt.expectedSigAlgo, crt.SignatureAlgorithm)
+			}
+		})
+	}
+}
+
+// TestNewKeyPairIntermediateCA verifies that the key type follows the key of the CA,
+// not the signature algorithm of the CA certificate (which is the key type of the issuer of the CA).
+func TestNewKeyPairIntermediateCA(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct { //nolint:govet
+		name string
+
+		rootOpt         x509.Option
+		newIntermediate func() (*x509.CertificateSigningRequest, *x509.PEMEncodedCertificateAndKey, error)
+
+		expectedPublicKeyAlgorithm stdx509.PublicKeyAlgorithm
+		expectedSigAlgo            stdx509.SignatureAlgorithm
+	}{
+		{
+			name:    "ML-DSA-44 intermediate, ML-DSA-87 root",
+			rootOpt: x509.SignatureAlgorithm(stdx509.MLDSA87),
+			newIntermediate: func() (*x509.CertificateSigningRequest, *x509.PEMEncodedCertificateAndKey, error) {
+				return x509.NewMLDSACSRAndIdentity(x509.MLDSA(true))
+			},
+			expectedPublicKeyAlgorithm: stdx509.MLDSA,
+			expectedSigAlgo:            stdx509.MLDSA44,
+		},
+		{
+			name:    "ML-DSA-65 intermediate, Ed25519 root",
+			rootOpt: x509.SignatureAlgorithm(stdx509.PureEd25519),
+			newIntermediate: func() (*x509.CertificateSigningRequest, *x509.PEMEncodedCertificateAndKey, error) {
+				return x509.NewMLDSACSRAndIdentity(x509.SignatureAlgorithm(stdx509.MLDSA65))
+			},
+			expectedPublicKeyAlgorithm: stdx509.MLDSA,
+			expectedSigAlgo:            stdx509.MLDSA65,
+		},
+		{
+			name:    "Ed25519 intermediate, ML-DSA-87 root",
+			rootOpt: x509.SignatureAlgorithm(stdx509.MLDSA87),
+			newIntermediate: func() (*x509.CertificateSigningRequest, *x509.PEMEncodedCertificateAndKey, error) {
+				return x509.NewEd25519CSRAndIdentity()
+			},
+			expectedPublicKeyAlgorithm: stdx509.Ed25519,
+			expectedSigAlgo:            stdx509.PureEd25519,
+		},
+		{
+			name:    "ECDSA intermediate, RSA root",
+			rootOpt: x509.RSA(true),
+			newIntermediate: func() (*x509.CertificateSigningRequest, *x509.PEMEncodedCertificateAndKey, error) {
+				return x509.NewECDSACSRAndIdentity()
+			},
+			expectedPublicKeyAlgorithm: stdx509.ECDSA,
+			expectedSigAlgo:            stdx509.ECDSAWithSHA256,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			root, err := x509.NewSelfSignedCertificateAuthority(test.rootOpt)
+			require.NoError(t, err)
+
+			csr, identity, err := test.newIntermediate()
+			require.NoError(t, err)
+
+			intermediateCrt, err := x509.NewCertificateFromCSRBytes(root.CrtPEM, root.KeyPEM, csr.X509CertificateRequestPEM)
+			require.NoError(t, err)
+
+			identity.Crt = intermediateCrt.X509CertificatePEM
+
+			intermediate, err := x509.NewCertificateAuthorityFromCertificateAndKey(identity)
+			require.NoError(t, err)
+
+			keyPair, err := x509.NewKeyPair(intermediate)
+			require.NoError(t, err)
+
+			crt, err := (&x509.PEMEncodedCertificate{Crt: keyPair.CrtPEM}).GetCert()
+			require.NoError(t, err)
+
+			// the intermediate is not marked as a CA (the library can't issue CA certificates from a CSR),
+			// so verify the signature directly
+			require.NoError(t, intermediate.Crt.CheckSignature(crt.SignatureAlgorithm, crt.RawTBSCertificate, crt.Signature))
+
+			assert.Equal(t, test.expectedPublicKeyAlgorithm, crt.PublicKeyAlgorithm)
+			assert.Equal(t, test.expectedSigAlgo, crt.SignatureAlgorithm)
+
+			if test.expectedPublicKeyAlgorithm == stdx509.MLDSA {
+				// ML-DSA certificate uses the same parameter set as the CA
+				assert.Equal(t, intermediate.Crt.PublicKey.(*mldsa.PublicKey).Parameters(), crt.PublicKey.(*mldsa.PublicKey).Parameters()) //nolint:forcetypeassert,errcheck
+			}
 		})
 	}
 }

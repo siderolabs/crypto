@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -39,7 +40,18 @@ type ECDSAKey struct {
 	PublicKeyPEM []byte
 }
 
-// Key is a common interface implemented by RSAKey, ECDSAKey and Ed25519Key.
+// MLDSAKey represents an ML-DSA (FIPS 204) key.
+//
+// The private key is PEM-encoded as PKCS #8 in the seed-only format (RFC 9881),
+// and the public key as PKIX.
+type MLDSAKey struct {
+	PublicKey     *mldsa.PublicKey
+	PrivateKey    *mldsa.PrivateKey
+	PublicKeyPEM  []byte
+	PrivateKeyPEM []byte
+}
+
+// Key is a common interface implemented by RSAKey, ECDSAKey, Ed25519Key and MLDSAKey.
 type Key interface {
 	GetPrivateKeyPEM() []byte
 	GetPublicKeyPEM() []byte
@@ -188,6 +200,100 @@ func (k *RSAKey) GetPublicKeyPEM() []byte {
 	return k.PublicKeyPEM
 }
 
+// NewMLDSAKey generates an ML-DSA key pair.
+//
+// The parameter set is selected by the SignatureAlgorithm option (x509.MLDSA44, x509.MLDSA65 or x509.MLDSA87);
+// for any other signature algorithm ML-DSA-44 is used.
+func NewMLDSAKey(opts ...Option) (*MLDSAKey, error) {
+	o := NewDefaultOptions(opts...)
+
+	params, ok := mldsaParametersFromSignatureAlgorithm(o.SignatureAlgorithm)
+	if !ok {
+		params = mldsa.MLDSA44()
+	}
+
+	return newMLDSAKey(params)
+}
+
+func newMLDSAKey(params mldsa.Parameters) (*MLDSAKey, error) {
+	priv, err := mldsa.GenerateKey(params)
+	if err != nil {
+		return nil, err
+	}
+
+	return newMLDSAKeyFromPrivateKey(priv, nil)
+}
+
+// newMLDSAKeyFromPrivateKey builds MLDSAKey from the private key, encoding the private key PEM unless it's provided.
+func newMLDSAKeyFromPrivateKey(priv *mldsa.PrivateKey, privPEM []byte) (*MLDSAKey, error) {
+	pub := priv.PublicKey()
+
+	pubBytes, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode public key: %w", err)
+	}
+
+	if privPEM == nil {
+		privBytes, err := x509.MarshalPKCS8PrivateKey(priv)
+		if err != nil {
+			return nil, fmt.Errorf("failed to encode private key: %w", err)
+		}
+
+		privPEM = pem.EncodeToMemory(&pem.Block{
+			Type:  PEMTypePrivate,
+			Bytes: privBytes,
+		})
+	}
+
+	return &MLDSAKey{
+		PublicKey:  pub,
+		PrivateKey: priv,
+		PublicKeyPEM: pem.EncodeToMemory(&pem.Block{
+			Type:  PEMTypePublic,
+			Bytes: pubBytes,
+		}),
+		PrivateKeyPEM: privPEM,
+	}, nil
+}
+
+// GetPrivateKeyPEM implements Key interface.
+func (k *MLDSAKey) GetPrivateKeyPEM() []byte {
+	return k.PrivateKeyPEM
+}
+
+// GetPublicKeyPEM implements Key interface.
+func (k *MLDSAKey) GetPublicKeyPEM() []byte {
+	return k.PublicKeyPEM
+}
+
+// mldsaParametersFromSignatureAlgorithm returns the ML-DSA parameter set for the signature algorithm.
+func mldsaParametersFromSignatureAlgorithm(algo x509.SignatureAlgorithm) (mldsa.Parameters, bool) {
+	switch algo { //nolint:exhaustive
+	case x509.MLDSA44:
+		return mldsa.MLDSA44(), true
+	case x509.MLDSA65:
+		return mldsa.MLDSA65(), true
+	case x509.MLDSA87:
+		return mldsa.MLDSA87(), true
+	default:
+		return mldsa.Parameters{}, false
+	}
+}
+
+// mldsaSignatureAlgorithm returns the signature algorithm for the ML-DSA parameter set.
+func mldsaSignatureAlgorithm(params mldsa.Parameters) (x509.SignatureAlgorithm, error) {
+	switch params {
+	case mldsa.MLDSA44():
+		return x509.MLDSA44, nil
+	case mldsa.MLDSA65():
+		return x509.MLDSA65, nil
+	case mldsa.MLDSA87():
+		return x509.MLDSA87, nil
+	default:
+		return x509.UnknownSignatureAlgorithm, fmt.Errorf("unsupported ML-DSA parameter set: %s", params)
+	}
+}
+
 // NewKeyFromFile loads a PEM-encoded key from a file.
 func NewKeyFromFile(keyPath string) (*PEMEncodedKey, error) {
 	keyBytes, err := os.ReadFile(keyPath)
@@ -245,7 +351,7 @@ func (p *PEMEncodedKey) MarshalYAML() (any, error) {
 	return aux, nil
 }
 
-// GetKey parses one of RSAKey, ECDSAKey or Ed25519Key.
+// GetKey parses one of RSAKey, ECDSAKey, Ed25519Key or MLDSAKey.
 func (p *PEMEncodedKey) GetKey() (Key, error) { //nolint:ireturn
 	block, _ := pem.Decode(p.Key)
 	if block == nil {
@@ -359,6 +465,8 @@ func (p *PEMEncodedKey) GetPrivateKey() (Key, error) {
 			PrivateKeyPEM: p.Key,
 			PublicKeyPEM:  publicKeyPEM,
 		}, nil
+	case *mldsa.PrivateKey:
+		return newMLDSAKeyFromPrivateKey(key, p.Key)
 	default:
 		return nil, fmt.Errorf("unsupported key type %T", key)
 	}
@@ -400,6 +508,26 @@ func (p *PEMEncodedKey) GetEd25519Key() (*Ed25519Key, error) {
 		PrivateKeyPEM: p.Key,
 		PublicKeyPEM:  pubPEM,
 	}, nil
+}
+
+// GetMLDSAKey parses PEM-encoded ML-DSA key.
+func (p *PEMEncodedKey) GetMLDSAKey() (*MLDSAKey, error) {
+	block, _ := pem.Decode(p.Key)
+	if block == nil {
+		return nil, fmt.Errorf("failed to parse PEM block")
+	}
+
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse ML-DSA key: %w", err)
+	}
+
+	mldsaKey, ok := key.(*mldsa.PrivateKey)
+	if !ok {
+		return nil, fmt.Errorf("failed parsing ML-DSA key, got wrong key type")
+	}
+
+	return newMLDSAKeyFromPrivateKey(mldsaKey, p.Key)
 }
 
 // GetECDSAKey parses PEM-encoded ECDSA key.
