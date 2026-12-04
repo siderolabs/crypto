@@ -21,9 +21,7 @@ type KeyPair struct {
 // key. The certifcate and private key are then used to create a
 // tls.X509KeyPair.
 func NewKeyPair(ca *CertificateAuthority, setters ...Option) (*KeyPair, error) {
-	// the key type (and the ML-DSA parameter set) of the certificate matches the key of the CA
-	//
-	// note: for the ECDSA CA, certificate generated will always be ECDSA-P256-SHA256
+	// the key type (and the ECDSA curve or the ML-DSA parameter set) of the certificate matches the key of the CA
 	csr, identity, err := NewCSRAndIdentityFromCA(ca.Crt, setters...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create CSR and identity: %w", err)

@@ -126,12 +126,18 @@ func NewRSACSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *PEMEn
 
 // NewECDSACSRAndIdentity generates and PEM encoded certificate and key, along with a
 // CSR for the generated key.
+//
+// The curve is selected by the ECDSACurve option, defaulting to P-256.
 func NewECDSACSRAndIdentity(setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
-	key, err := NewECDSAKey()
+	key, err := NewECDSAKey(setters...)
 	if err != nil {
 		return nil, nil, err
 	}
 
+	return newECDSACSRAndIdentity(key, setters...)
+}
+
+func newECDSACSRAndIdentity(key *ECDSAKey, setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
 	identity := &PEMEncodedCertificateAndKey{
 		Key: key.KeyPEM,
 	}
@@ -171,12 +177,26 @@ func newMLDSACSRAndIdentity(key *MLDSAKey, setters ...Option) (*CertificateSigni
 }
 
 // NewCSRAndIdentityFromCA generates a key matching the given CA certificate, and a CSR for the key.
+//
+// The key type (and the ECDSA curve or the ML-DSA parameter set) always follows the CA.
+// For the ECDSA CA, the ECDSACurve option is rejected if the curve doesn't match the curve of the CA.
 func NewCSRAndIdentityFromCA(caCrt *x509.Certificate, setters ...Option) (*CertificateSigningRequest, *PEMEncodedCertificateAndKey, error) {
 	switch pub := caCrt.PublicKey.(type) {
 	case *rsa.PublicKey:
 		return NewRSACSRAndIdentity(setters...)
 	case *ecdsa.PublicKey:
-		return NewECDSACSRAndIdentity(setters...)
+		// use the same curve as the CA
+		curve, err := ecdsaCurveForCA(pub.Curve, setters...)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		key, err := newECDSAKey(curve)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return newECDSACSRAndIdentity(key, setters...)
 	case ed25519.PublicKey:
 		return NewEd25519CSRAndIdentity(setters...)
 	case *mldsa.PublicKey:

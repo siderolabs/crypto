@@ -5,6 +5,7 @@
 package x509
 
 import (
+	"crypto/elliptic"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -24,6 +25,7 @@ type Options struct {
 	DNSNames           []string
 	URIs               []*url.URL
 	Bits               int
+	Curve              elliptic.Curve // ECDSA curve, nil selects the default P-256
 	NotAfter           time.Time
 	NotBefore          time.Time
 	KeyUsage           x509.KeyUsage
@@ -128,23 +130,27 @@ func RSA(o bool) Option {
 }
 
 // ECDSA sets a flag for indicating that the requested operation should be
-// performed under the context of ECDSA instead of the default Ed25519.
+// performed under the context of ECDSA P-256 with SHA-256 instead of the default Ed25519.
+//
+// Other curves can be selected with ECDSACurve; the option applied last wins.
 func ECDSA(o bool) Option {
 	return func(opts *Options) {
 		if o {
+			opts.Curve = nil
 			opts.SignatureAlgorithm = x509.ECDSAWithSHA256
 		}
 	}
 }
 
 // ECDSASHA512 sets a flag for indicating that the requested operation should be
-// performed under the context of ECDSA with SHA512 instead of the default Ed25519.
+// performed under the context of ECDSA P-256 with SHA512 instead of the default Ed25519.
 //
 // Note: this is only used for compatibility with previous version of the library,
 // new code should always use ECDSA(true).
 func ECDSASHA512(o bool) Option {
 	return func(opts *Options) {
 		if o {
+			opts.Curve = nil
 			opts.SignatureAlgorithm = x509.ECDSAWithSHA512
 		}
 	}
@@ -160,6 +166,35 @@ func MLDSA(o bool) Option {
 		if o {
 			opts.SignatureAlgorithm = x509.MLDSA44
 		}
+	}
+}
+
+// ECDSACurve sets a flag for indicating that the requested operation should be
+// performed under the context of ECDSA with the specified curve instead of the default Ed25519.
+//
+// Supported curves are P-256 (signed with SHA-256), P-384 (signed with SHA-384) and P-521 (signed with SHA-512),
+// nil curve selects the default P-256.
+//
+// The option sets both the curve and the matching signature algorithm, so it overrides
+// (and is overridden by) ECDSA and ECDSASHA512, the option applied last wins.
+// The SignatureAlgorithm option applied afterwards changes only the hash:
+// a certificate authority can't be created with the hash weaker than the curve.
+//
+// The curve applies to the keys generated standalone, and to the self-signed certificate authority.
+// The keys generated for a certificate authority (NewKeyPair, NewCSRAndIdentityFromCA, NewCertificateAndKey)
+// always use the curve of the ECDSA certificate authority: the option is not required there,
+// and it is rejected if it doesn't match.
+func ECDSACurve(c elliptic.Curve) Option {
+	return func(opts *Options) {
+		opts.Curve = c
+
+		algo, err := ecdsaSignatureAlgorithm(c)
+		if err != nil {
+			// unsupported curve: generating a key, a certificate authority or a certificate fails with an error
+			algo = x509.ECDSAWithSHA256
+		}
+
+		opts.SignatureAlgorithm = algo
 	}
 }
 

@@ -7,6 +7,7 @@ package x509
 import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
@@ -82,7 +83,15 @@ func NewCertificateAndKey(crt *x509.Certificate, key any, setters ...Option) (*P
 		priv = k.(*RSAKey).keyRSA     //nolint:forcetypeassert,errcheck
 		pemBytes = k.(*RSAKey).KeyPEM //nolint:forcetypeassert,errcheck
 	case *ecdsa.PrivateKey:
-		k, err = NewECDSAKey()
+		// use the same curve as the CA
+		var curve elliptic.Curve
+
+		curve, err = ecdsaCurveForCA(key.Curve, setters...)
+		if err != nil {
+			return nil, err
+		}
+
+		k, err = newECDSAKey(curve)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create new ECDSA key: %w", err)
 		}

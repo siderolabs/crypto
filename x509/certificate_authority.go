@@ -62,7 +62,7 @@ func NewSelfSignedCertificateAuthority(setters ...Option) (*CertificateAuthority
 	case x509.PureEd25519:
 		return Ed25519CertificateAuthority(crt)
 	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
-		return ECDSACertificateAuthority(crt)
+		return ECDSACertificateAuthority(crt, WithCopyOptions(opts))
 	case x509.MLDSA44, x509.MLDSA65, x509.MLDSA87:
 		return MLDSACertificateAuthority(crt, opts)
 	default:
@@ -125,8 +125,32 @@ func RSACertificateAuthority(template *x509.Certificate, opts *Options) (*Certif
 }
 
 // ECDSACertificateAuthority creates an ECDSA CA.
-func ECDSACertificateAuthority(template *x509.Certificate) (*CertificateAuthority, error) {
-	key, err := NewECDSAKey()
+//
+// The curve is selected by the ECDSACurve option, defaulting to P-256.
+// The template signature algorithm should be either left unset (the hash matching the curve is used),
+// or set to one of the ECDSA algorithms with the hash at least as strong as the curve.
+func ECDSACertificateAuthority(template *x509.Certificate, setters ...Option) (*CertificateAuthority, error) {
+	curve, algo, err := supportedECDSACurve(NewDefaultOptions(setters...).Curve)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create new ECDSA key: %w", err)
+	}
+
+	switch template.SignatureAlgorithm { //nolint:exhaustive
+	case x509.UnknownSignatureAlgorithm:
+		// the hash matching the curve is selected when the certificate is created
+	case x509.ECDSAWithSHA256, x509.ECDSAWithSHA384, x509.ECDSAWithSHA512:
+		// ECDSA signature algorithms are declared in the order of the hash strength
+		if template.SignatureAlgorithm < algo {
+			return nil, fmt.Errorf(
+				"signature algorithm %s is too weak for ECDSA %s CA, expected at least %s",
+				template.SignatureAlgorithm, curve.Params().Name, algo,
+			)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported signature algorithm for ECDSA CA: %s", template.SignatureAlgorithm)
+	}
+
+	key, err := newECDSAKey(curve)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create new ECDSA key: %w", err)
 	}

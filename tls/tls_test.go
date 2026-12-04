@@ -5,6 +5,7 @@
 package tls_test
 
 import (
+	"crypto/elliptic"
 	"crypto/fips140"
 	stdlibtls "crypto/tls"
 	stdx509 "crypto/x509"
@@ -66,6 +67,18 @@ func TestClientServer(t *testing.T) {
 			name: "ECDSA",
 			opts: []x509.Option{
 				x509.ECDSA(true),
+			},
+		},
+		{
+			name: "ECDSA-P384",
+			opts: []x509.Option{
+				x509.ECDSACurve(elliptic.P384()),
+			},
+		},
+		{
+			name: "ECDSA-P521",
+			opts: []x509.Option{
+				x509.ECDSACurve(elliptic.P521()),
 			},
 		},
 		{

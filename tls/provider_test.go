@@ -5,6 +5,7 @@
 package tls_test
 
 import (
+	"crypto/elliptic"
 	stdx509 "crypto/x509"
 	"testing"
 
@@ -71,6 +72,13 @@ func TestRenewingCertificateProviderKeyType(t *testing.T) {
 			csrOpts:                    []x509.Option{x509.MLDSA(true)},
 			expectedPublicKeyAlgorithm: stdx509.MLDSA,
 			expectedSigAlgo:            stdx509.PureEd25519,
+		},
+		{
+			name:                       "ECDSA P-384, ECDSA P-521 CA",
+			caOpts:                     []x509.Option{x509.ECDSACurve(elliptic.P521())},
+			csrOpts:                    []x509.Option{x509.ECDSACurve(elliptic.P384())},
+			expectedPublicKeyAlgorithm: stdx509.ECDSA,
+			expectedSigAlgo:            stdx509.ECDSAWithSHA512,
 		},
 		{
 			name:                       "ECDSA, Ed25519 CA",

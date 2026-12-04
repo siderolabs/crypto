@@ -15,6 +15,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 )
 
@@ -63,8 +64,22 @@ type PEMEncodedKey struct {
 }
 
 // NewECDSAKey generates an ECDSA key pair.
-func NewECDSAKey() (*ECDSAKey, error) {
-	keyEC, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+//
+// The curve is selected by the ECDSACurve option, defaulting to P-256.
+func NewECDSAKey(opts ...Option) (*ECDSAKey, error) {
+	o := NewDefaultOptions(opts...)
+
+	return newECDSAKey(o.Curve)
+}
+
+// newECDSAKey generates an ECDSA key pair on the curve, nil curve selects P-256.
+func newECDSAKey(curve elliptic.Curve) (*ECDSAKey, error) {
+	curve, _, err := supportedECDSACurve(curve)
+	if err != nil {
+		return nil, err
+	}
+
+	keyEC, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		return nil, err
 	}
@@ -96,6 +111,100 @@ func NewECDSAKey() (*ECDSAKey, error) {
 	}
 
 	return key, nil
+}
+
+// supportedECDSACurve resolves the curve to one of the supported named curves,
+// and returns the signature algorithm matching the strength of the curve.
+//
+// Only curves usable for TLS 1.3 certificates are supported: P-256, P-384 and P-521.
+// Nil curve selects the default P-256. The curve is matched by its parameters,
+// so any representation of a supported curve (e.g. *elliptic.CurveParams) is accepted.
+func supportedECDSACurve(curve elliptic.Curve) (elliptic.Curve, x509.SignatureAlgorithm, error) {
+	if curve == nil {
+		return elliptic.P256(), x509.ECDSAWithSHA256, nil
+	}
+
+	params := curve.Params()
+
+	for _, supported := range []struct {
+		curve elliptic.Curve
+		algo  x509.SignatureAlgorithm
+	}{
+		{elliptic.P256(), x509.ECDSAWithSHA256},
+		{elliptic.P384(), x509.ECDSAWithSHA384},
+		{elliptic.P521(), x509.ECDSAWithSHA512},
+	} {
+		if curve == supported.curve || sameCurveParams(params, supported.curve.Params()) {
+			return supported.curve, supported.algo, nil
+		}
+	}
+
+	var name string
+
+	if params != nil {
+		name = params.Name
+	}
+
+	return nil, x509.UnknownSignatureAlgorithm, fmt.Errorf("unsupported ECDSA curve: %q", name)
+}
+
+// sameCurveParams checks whether the (untrusted) parameters describe the named curve.
+func sameCurveParams(params, named *elliptic.CurveParams) bool {
+	if params == nil || params.Name != named.Name || params.BitSize != named.BitSize {
+		return false
+	}
+
+	for _, pair := range [][2]*big.Int{
+		{params.P, named.P},
+		{params.N, named.N},
+		{params.B, named.B},
+		{params.Gx, named.Gx},
+		{params.Gy, named.Gy},
+	} {
+		if pair[0] == nil || pair[0].Cmp(pair[1]) != 0 {
+			return false
+		}
+	}
+
+	return true
+}
+
+// ecdsaSignatureAlgorithm returns the signature algorithm matching the strength of the ECDSA curve.
+func ecdsaSignatureAlgorithm(curve elliptic.Curve) (x509.SignatureAlgorithm, error) {
+	_, algo, err := supportedECDSACurve(curve)
+
+	return algo, err
+}
+
+// ecdsaCurveForCA returns the curve for a key issued by the CA with the specified curve:
+// the same curve for supported curves, and P-256 otherwise.
+//
+// The key always follows the CA, so the curve requested explicitly with the ECDSACurve option
+// is rejected if it is not supported, or if it doesn't match.
+func ecdsaCurveForCA(caCurve elliptic.Curve, setters ...Option) (elliptic.Curve, error) {
+	curve, _, err := supportedECDSACurve(caCurve)
+	if err != nil {
+		curve = elliptic.P256()
+	}
+
+	opts := NewDefaultOptions(setters...)
+	if opts.Curve == nil {
+		return curve, nil
+	}
+
+	requested, _, err := supportedECDSACurve(opts.Curve)
+	if err != nil {
+		return nil, err
+	}
+
+	if requested != curve {
+		return nil, fmt.Errorf(
+			"requested ECDSA curve %s doesn't match the curve %s used for the certificate authority",
+			requested.Params().Name, curve.Params().Name,
+		)
+	}
+
+	return curve, nil
 }
 
 // GetPrivateKeyPEM implements Key interface.
